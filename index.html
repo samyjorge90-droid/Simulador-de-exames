@@ -832,6 +832,14 @@
         .chevron-bar svg { transition: transform 0.2s ease; }
         .chevron-bar.collapsed svg { transform: rotate(180deg); }
         .history-item { cursor: pointer; }
+
+        .pill-ver { display: inline-block; font-size: 0.68rem; font-weight: 600; padding: 1px 8px; border-radius: 6px; margin-left: 6px; background: rgba(124,58,237,0.15); color: #7c3aed; vertical-align: 1px; }
+        .saved-exam-item.is-ver { border-left-color: #7c3aed !important; }
+        .nome-exame { font-size: 0.78rem; color: #64748b; font-weight: 400; }
+        .btn-pencil { background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 2px 4px; margin-left: 4px; line-height: 1; vertical-align: -2px; }
+        .btn-pencil:hover { color: #475569; }
+        .rename-row { display: flex; gap: 6px; align-items: center; width: 100%; }
+        .rename-input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 0.9rem; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-color); color: var(--text-main); }
     </style>
 </head>
 <body>
@@ -1729,6 +1737,8 @@
                     }
                 });
                 localStorage.removeItem('exames_guardados');
+                localStorage.removeItem('exames_meta');
+                metaCache = {};
                 updateSubjects();
                 renderSavedExamsList();
                 showAlert("Todos os exames guardados foram eliminados.");
@@ -1793,7 +1803,12 @@
             const t = readStoredTime(d, a);
             const u = readStoredUltima(d, a);
             if (Object.keys(r).length === 0 && !t) return null;
+            const exam = examsDatabase[d] && examsDatabase[d][a];
+            const meta = getMeta(d, a);
             const e = { d: d, a: a, r: r };
+            if (exam) e.g = meta && meta.sig ? meta.sig : examSignature(exam);
+            e.lb = examDisplay(d, a, false);
+            if (meta && meta.nome) e.nm = meta.nome;
             if (t) e.t = { dur: t.dur, spent: Math.floor(t.spent) };
             if (u !== null && r[u] !== undefined) e.u = u;
             return e;
@@ -1809,20 +1824,12 @@
 
             const exames = [];
             if (all) {
-                const seen = {};
-                for (let i = 0; i < localStorage.length; i++) {
-                    const key = localStorage.key(i);
-                    if (!key) continue;
-                    let rest = null;
-                    if (key.indexOf(PROGRESS_PREFIX) === 0) rest = key.slice(PROGRESS_PREFIX.length);
-                    else if (key.indexOf(TEMPO_PREFIX) === 0) rest = key.slice(TEMPO_PREFIX.length);
-                    if (!rest || seen[rest]) continue;
-                    seen[rest] = true;
-                    const cut = rest.lastIndexOf('_');
-                    if (cut <= 0) continue;
-                    const e = buildProgressEntry(rest.slice(0, cut), rest.slice(cut + 1));
-                    if (e) exames.push(e);
-                }
+                Object.keys(examsDatabase).forEach(function(subj) {
+                    Object.keys(examsDatabase[subj]).forEach(function(yr) {
+                        const e = buildProgressEntry(subj, yr);
+                        if (e) exames.push(e);
+                    });
+                });
                 if (exames.length === 0) {
                     showAlert("Não há progresso para exportar.");
                     return;
@@ -1840,7 +1847,7 @@
                 exames.push(e);
             }
 
-            const payload = { app: 'simulador-exames', v: 2, data: new Date().toISOString(), exames: exames };
+            const payload = { app: 'simulador-exames', v: 3, data: new Date().toISOString(), exames: exames };
             const total = exames.reduce(function(n, e) { return n + Object.keys(e.r).length; }, 0);
             const comTempo = exames.filter(function(e) { return e.t; }).length;
             showProgressBox('export', JSON.stringify(payload));
@@ -1871,7 +1878,7 @@
         }
 
         function examLabel(d, a) {
-            return String(d).charAt(0).toUpperCase() + String(d).slice(1) + ' ' + a;
+            return String(d).charAt(0).toUpperCase() + String(d).slice(1) + ' ' + examDisplay(d, a, false);
         }
 
         function parseProgressCode(text) {
@@ -1913,8 +1920,18 @@
                 if (!e || typeof e.d !== 'string' || typeof e.a !== 'string' || !e.r || typeof e.r !== 'object' || Array.isArray(e.r)) {
                     return { error: 'O código tem um exame mal formado. Nada foi aplicado.' };
                 }
-                const exam = examsDatabase[e.d] && examsDatabase[e.d][e.a];
-                if (!exam) { missing.push(examLabel(e.d, e.a)); continue; }
+                const lbl = (typeof e.lb === 'string' && e.lb) ? String(e.d).charAt(0).toUpperCase() + String(e.d).slice(1) + ' ' + e.lb : examLabel(e.d, e.a);
+                let key = e.a;
+                let exam = examsDatabase[e.d] && examsDatabase[e.d][e.a];
+                if (typeof e.g === 'string') {
+                    const found = findExamBySig(e.d, e.g, e.a);
+                    if (found) { key = found; exam = examsDatabase[e.d][found]; }
+                    else if (exam) {
+                        return { error: 'O exame ' + lbl + ' deste aparelho é diferente do exame do código (outra versão ou outro número de questões). Nada foi aplicado.' };
+                    } else { exam = null; }
+                }
+                if (!exam) { missing.push(lbl); continue; }
+                if (e.nm !== undefined && typeof e.nm !== 'string') return { error: 'Nome inválido em ' + lbl + '. Nada foi aplicado.' };
 
                 const clean = {};
                 const keys = Object.keys(e.r);
@@ -1923,10 +1940,10 @@
                     const val = e.r[key];
                     const qi = Number(key);
                     if (!/^\d+$/.test(key) || qi >= exam.length) {
-                        return { error: 'Questão inexistente (' + key + ') em ' + examLabel(e.d, e.a) + '. Nada foi aplicado.' };
+                        return { error: 'Questão inexistente (' + key + ') em ' + lbl + '. Nada foi aplicado.' };
                     }
                     if (!Number.isInteger(val) || val < 0 || val >= exam[qi].options.length) {
-                        return { error: 'Alternativa inválida na questão ' + exam[qi].id + ' de ' + examLabel(e.d, e.a) + '. Nada foi aplicado.' };
+                        return { error: 'Alternativa inválida na questão ' + exam[qi].id + ' de ' + lbl + '. Nada foi aplicado.' };
                     }
                     clean[key] = val;
                 }
@@ -1934,12 +1951,12 @@
                 if (e.t !== undefined) {
                     if (!e.t || typeof e.t !== 'object' || !Number.isFinite(e.t.dur) || e.t.dur <= 0 || e.t.dur > 1000000 ||
                         !Number.isFinite(e.t.spent) || e.t.spent < 0 || e.t.spent > 10000000) {
-                        return { error: 'Tempo inválido em ' + examLabel(e.d, e.a) + '. Nada foi aplicado.' };
+                        return { error: 'Tempo inválido em ' + lbl + '. Nada foi aplicado.' };
                     }
                     t = { dur: Math.round(e.t.dur), spent: Math.floor(e.t.spent) };
                 }
                 const u = (Number.isInteger(e.u) && e.u >= 0 && e.u < exam.length) ? e.u : null;
-                entries.push({ d: e.d, a: e.a, r: clean, t: t, u: u });
+                entries.push({ d: e.d, a: key, r: clean, t: t, u: u, nm: (typeof e.nm === 'string' ? e.nm.trim().slice(0, 30) : '') });
             }
             return { entries: entries, missing: missing, date: payload.data };
         }
@@ -2044,8 +2061,15 @@
                     safeLocalStorageSet(ULTIMA_PREFIX + en.d + '_' + en.a, String(en.u));
                 }
 
+                if (en.nm) {
+                    const mt = getMeta(en.d, en.a);
+                    if (mt && !mt.nome) { mt.nome = en.nm; setMeta(en.d, en.a, mt); }
+                }
+
                 if (isCurrent) reopen = merged;
             });
+            renderSavedExamsList();
+            updateYears();
 
             if (reopen) executeLoadExam(currentSubject, currentYear, reopen, false);
 
@@ -2118,35 +2142,285 @@
             }
         }
 
-        function loadSavedExamsFromStorage() {
+
+        // ===== Identificação de exames: assinatura, versões, nomes =====
+        let metaCache = null;
+        let renamingKey = null;
+
+        function escHtml(t) {
+            return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function hashSig(str) {
+            let h = 2166136261;
+            for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+            return (h >>> 0).toString(36);
+        }
+
+        function examSignature(questions) {
+            return questions.length + ':' + hashSig(questions.map(function(q) { return String(q && q.id); }).join(','));
+        }
+
+        function hasVariations(questions) {
+            return questions.some(function(q) { return q && q.variacao_de; });
+        }
+
+        function getSavedList() {
+            try { const l = JSON.parse(localStorage.getItem('exames_guardados') || '[]'); return Array.isArray(l) ? l : []; }
+            catch (e) { return []; }
+        }
+
+        function putSavedList(list) { safeLocalStorageSet('exames_guardados', JSON.stringify(list)); }
+
+        function getMetaAll() {
+            if (!metaCache) {
+                try { metaCache = JSON.parse(localStorage.getItem('exames_meta') || '{}') || {}; } catch (e) { metaCache = {}; }
+            }
+            return metaCache;
+        }
+        function persistMeta() { safeLocalStorageSet('exames_meta', JSON.stringify(getMetaAll())); }
+        function metaKey(subject, year) { return subject + '|' + year; }
+        function getMeta(subject, year) { return getMetaAll()[metaKey(subject, year)] || null; }
+        function setMeta(subject, year, m) { getMetaAll()[metaKey(subject, year)] = m; persistMeta(); }
+        function deleteMeta(subject, year) { delete getMetaAll()[metaKey(subject, year)]; persistMeta(); }
+
+        function bumpCounter(subject, base, kind) {
+            let c = {};
+            try { c = JSON.parse(localStorage.getItem('exames_contadores') || '{}') || {}; } catch (e) {}
+            const k = subject + '|' + base + '|' + kind;
+            c[k] = (c[k] || 0) + 1;
+            safeLocalStorageSet('exames_contadores', JSON.stringify(c));
+            return c[k];
+        }
+        function setCounter(subject, base, kind, value) {
+            let c = {};
+            try { c = JSON.parse(localStorage.getItem('exames_contadores') || '{}') || {}; } catch (e) {}
+            c[subject + '|' + base + '|' + kind] = value;
+            safeLocalStorageSet('exames_contadores', JSON.stringify(c));
+        }
+
+        function splitKey(year) {
+            const m = String(year).match(/^(.*) \((com variações \d+|versão \d+)\)$/);
+            return m ? { base: m[1], tag: m[2] } : { base: String(year), tag: '' };
+        }
+
+        function versionTag(meta) {
+            if (!meta) return '';
+            if (meta.kind === 'variacoes') return 'com variações ' + (meta.n || 1);
+            if (meta.kind === 'normal' && meta.n >= 2) return 'versão ' + meta.n;
+            return '';
+        }
+
+        function examParts(subject, year) {
+            const meta = getMeta(subject, year);
+            if (meta) return { base: meta.base, tag: versionTag(meta), nome: meta.nome || '' };
+            const sk = splitKey(year);
+            return { base: sk.base, tag: sk.tag, nome: '' };
+        }
+
+        function examDisplay(subject, year, withName) {
+            const p = examParts(subject, year);
+            return p.base + (p.tag ? ' · ' + p.tag : '') + (withName && p.nome ? ' · ' + p.nome : '');
+        }
+
+        function historyTitle(item) {
+            const sub = item.disciplina || String(item.subject).toLowerCase();
+            const p = examParts(sub, item.year);
+            return escHtml(item.subject) + ' (' + escHtml(p.base) + ')' + (p.tag ? ' · ' + escHtml(p.tag) : '') + (p.nome ? ' · ' + escHtml(p.nome) : '');
+        }
+
+        function askModal(title, message, yesLabel, noLabel) {
+            return new Promise(function(resolve) {
+                showCustomModal(title, message, function() { resolve(true); }, function() { resolve(false); }, yesLabel, noLabel);
+            });
+        }
+
+        function hasInProgress(subject, year) {
+            return Object.keys(readStoredProgress(subject, year)).length > 0 || !!readStoredTime(subject, year);
+        }
+
+        function findExamBySig(subject, sig, prefKey) {
+            if (!examsDatabase[subject]) return null;
+            const sigOf = function(key) {
+                const m = getMeta(subject, key);
+                return m ? m.sig : examSignature(examsDatabase[subject][key]);
+            };
+            if (prefKey && examsDatabase[subject][prefKey] && sigOf(prefKey) === sig) return prefKey;
+            const keys = Object.keys(examsDatabase[subject]);
+            for (let i = 0; i < keys.length; i++) { if (sigOf(keys[i]) === sig) return keys[i]; }
+            return null;
+        }
+
+        function migrateExamsV2() {
+            if (localStorage.getItem('exames_migracao_v2') === 'true') return;
             try {
-                const stored = localStorage.getItem('exames_guardados');
-                if (stored) {
-                    const savedExams = JSON.parse(stored);
-                    savedExams.forEach(item => {
-                        if (!examsDatabase[item.subject]) examsDatabase[item.subject] = {};
-                        examsDatabase[item.subject][item.year] = item.questions;
+                const list = getSavedList();
+                let history = [];
+                try { history = JSON.parse(localStorage.getItem('historico_desempenho') || '[]'); } catch (e) {}
+                const moves = [];
+                list.forEach(function(rec) {
+                    const kind = hasVariations(rec.questions) ? 'variacoes' : 'normal';
+                    const sig = examSignature(rec.questions);
+                    if (kind === 'variacoes') {
+                        const n = bumpCounter(rec.subject, rec.year, 'variacoes');
+                        const oldKey = rec.year;
+                        const newKey = oldKey + ' (com variações ' + n + ')';
+                        moves.push({ subject: rec.subject, oldKey: oldKey, newKey: newKey, total: rec.questions.length });
+                        getMetaAll()[metaKey(rec.subject, newKey)] = { base: oldKey, kind: kind, n: n, sig: sig, count: rec.questions.length };
+                        rec.year = newKey;
+                    } else {
+                        getMetaAll()[metaKey(rec.subject, rec.year)] = { base: rec.year, kind: kind, n: 1, sig: sig, count: rec.questions.length };
+                        setCounter(rec.subject, rec.year, 'normal', 1);
+                    }
+                });
+                if (moves.length > 0) {
+                    localStorage.setItem('exames_guardados', JSON.stringify(list)); // se falhar, nada é movido
+                    let histChanged = false;
+                    moves.forEach(function(mv) {
+                        ['progresso_', 'tempo_', 'ultima_'].forEach(function(pf) {
+                            const v = localStorage.getItem(pf + mv.subject + '_' + mv.oldKey);
+                            if (v !== null) {
+                                localStorage.setItem(pf + mv.subject + '_' + mv.newKey, v);
+                                localStorage.removeItem(pf + mv.subject + '_' + mv.oldKey);
+                            }
+                        });
+                        history.forEach(function(it) {
+                            const sub = String(it.disciplina || it.subject).toLowerCase();
+                            if (sub === mv.subject.toLowerCase() && it.year === mv.oldKey && it.total === mv.total) {
+                                it.year = mv.newKey; it.disciplina = mv.subject; histChanged = true;
+                            }
+                        });
                     });
+                    if (histChanged) localStorage.setItem('historico_desempenho', JSON.stringify(history));
                 }
+                persistMeta();
+                localStorage.setItem('exames_migracao_v2', 'true');
             } catch (e) {
-                console.error("Erro ao carregar exames:", e);
+                console.error('Migração de exames adiada:', e);
+                metaCache = null;
             }
         }
 
-        function saveExamToStorage(subject, year, questions) {
-            try {
-                let stored = localStorage.getItem('exames_guardados');
-                let savedExams = stored ? JSON.parse(stored) : [];
-                const idx = savedExams.findIndex(e => e.subject === subject && e.year === year);
-                if (idx >= 0) {
-                    savedExams[idx].questions = questions;
-                } else {
-                    savedExams.push({ subject, year, questions });
+        function saveExamRecord(subject, year, questions, meta) {
+            if (!examsDatabase[subject]) examsDatabase[subject] = {};
+            examsDatabase[subject][year] = questions;
+            const list = getSavedList();
+            const idx = list.findIndex(function(e) { return e.subject === subject && e.year === year; });
+            if (idx >= 0) list[idx].questions = questions; else list.push({ subject: subject, year: year, questions: questions });
+            putSavedList(list);
+            setMeta(subject, year, meta);
+            renderSavedExamsList();
+        }
+
+        async function registerExam(subject, baseYear, questions) {
+            const sig = examSignature(questions);
+            const kind = hasVariations(questions) ? 'variacoes' : 'normal';
+            const list = getSavedList();
+            const siblings = list.filter(function(e) {
+                const m = getMeta(e.subject, e.year);
+                return e.subject === subject && (m ? m.base : splitKey(e.year).base) === baseYear;
+            });
+            const metaOf = function(e) { return getMeta(e.subject, e.year) || { base: baseYear, kind: 'normal', n: 1, sig: '', count: 0 }; };
+
+            const same = siblings.find(function(e) { return metaOf(e).sig === sig; });
+            if (same) {
+                if (hasInProgress(subject, same.year)) {
+                    const ok = await askModal('Substituir exame', 'Já tens ' + examDisplay(subject, same.year, false) + ' com respostas em curso. Substituir pelas novas questões?', 'Substituir', 'Cancelar');
+                    if (!ok) return { subject: subject, year: same.year, action: 'skipped' };
                 }
-                safeLocalStorageSet('exames_guardados', JSON.stringify(savedExams));
-                renderSavedExamsList();
+                const m = Object.assign({}, metaOf(same), { sig: sig, count: questions.length });
+                saveExamRecord(subject, same.year, questions, m);
+                return { subject: subject, year: same.year, action: 'replaced' };
+            }
+
+            const sameKind = siblings.filter(function(e) { return metaOf(e).kind === kind; });
+            if (sameKind.length > 0) {
+                const target = sameKind.reduce(function(a, b) { return (metaOf(b).n || 0) >= (metaOf(a).n || 0) ? b : a; });
+                const tm = metaOf(target);
+                const keepBoth = await askModal(
+                    'Exame diferente',
+                    'Já tens ' + examDisplay(subject, target.year, false) + ' com ' + tm.count + ' questões, e este tem ' + questions.length + '. Guardar como outra versão ou substituir?',
+                    'Guardar como outra versão', 'Substituir');
+                if (!keepBoth) {
+                    if (hasInProgress(subject, target.year)) {
+                        const ok = await askModal('Substituir exame', 'O exame que vais substituir tem respostas em curso. Continuar?', 'Substituir', 'Cancelar');
+                        if (!ok) return { subject: subject, year: target.year, action: 'skipped' };
+                    }
+                    saveExamRecord(subject, target.year, questions, Object.assign({}, tm, { sig: sig, count: questions.length }));
+                    return { subject: subject, year: target.year, action: 'replaced' };
+                }
+            }
+
+            let key, n;
+            if (kind === 'variacoes') {
+                n = bumpCounter(subject, baseYear, 'variacoes');
+                key = baseYear + ' (com variações ' + n + ')';
+            } else if (!siblings.some(function(e) { return metaOf(e).kind === 'normal'; })) {
+                n = 1; key = baseYear;
+                setCounter(subject, baseYear, 'normal', 1);
+            } else {
+                n = Math.max(2, bumpCounter(subject, baseYear, 'normal'));
+                key = baseYear + ' (versão ' + n + ')';
+            }
+            saveExamRecord(subject, key, questions, { base: baseYear, kind: kind, n: n, sig: sig, count: questions.length });
+            return { subject: subject, year: key, action: 'new' };
+        }
+
+        // ----- dar nome a um exame (lápis) -----
+        function startRenameExam(subject, year, event) {
+            if (event) event.stopPropagation();
+            renamingKey = { subject: subject, year: year };
+            renderSavedExamsList();
+            const inp = document.getElementById('rename-input');
+            if (inp) {
+                inp.focus();               // dentro do toque: o teclado abre sozinho
+                const len = inp.value.length;
+                try { inp.setSelectionRange(len, len); } catch (e) {}
+            }
+        }
+
+        function renameInputKey(event, subject, year) {
+            if (event.key === 'Enter') { event.preventDefault(); confirmRename(subject, year); }
+            else if (event.key === 'Escape') { cancelRename(); }
+        }
+
+        function cancelRename() { renamingKey = null; renderSavedExamsList(); }
+
+        function confirmRename(subject, year) {
+            const inp = document.getElementById('rename-input');
+            const value = inp ? inp.value.trim().slice(0, 30) : '';
+            const meta = getMeta(subject, year) || { base: splitKey(year).base, kind: hasVariations(examsDatabase[subject][year]) ? 'variacoes' : 'normal', n: 1, sig: examSignature(examsDatabase[subject][year]), count: examsDatabase[subject][year].length };
+            if (value) meta.nome = value; else delete meta.nome;
+            setMeta(subject, year, meta);
+            renamingKey = null;
+            renderSavedExamsList();
+            const yearSel = document.getElementById('year');
+            const keep = yearSel ? yearSel.value : '';
+            updateYears();
+            if (keep && yearSel && examsDatabase[document.getElementById('subject').value] && examsDatabase[document.getElementById('subject').value][keep]) yearSel.value = keep;
+            renderPerformanceHistory();
+            showAlert(value ? 'Nome guardado.' : 'Nome removido.');
+        }
+
+        function loadSavedExamsFromStorage() {
+            try {
+                migrateExamsV2();
+                const stored = localStorage.getItem('exames_guardados');
+                if (stored) {
+                    const savedExams = JSON.parse(stored);
+                    let metaDirty = false;
+                    savedExams.forEach(item => {
+                        if (!examsDatabase[item.subject]) examsDatabase[item.subject] = {};
+                        examsDatabase[item.subject][item.year] = item.questions;
+                        if (!getMeta(item.subject, item.year)) {
+                            getMetaAll()[metaKey(item.subject, item.year)] = { base: splitKey(item.year).base, kind: hasVariations(item.questions) ? 'variacoes' : 'normal', n: 1, sig: examSignature(item.questions), count: item.questions.length };
+                            metaDirty = true;
+                        }
+                    });
+                    if (metaDirty) persistMeta();
+                }
             } catch (e) {
-                console.error("Erro ao salvar exame:", e);
+                console.error("Erro ao carregar exames:", e);
             }
         }
 
@@ -2158,6 +2432,7 @@
                 let savedExams = JSON.parse(stored);
                 savedExams = savedExams.filter(e => !(e.subject === subject && e.year === year));
                 safeLocalStorageSet('exames_guardados', JSON.stringify(savedExams));
+                deleteMeta(subject, year);
 
                 if (examsDatabase[subject] && examsDatabase[subject][year]) {
                     delete examsDatabase[subject][year];
@@ -2217,18 +2492,43 @@
                     return;
                 }
 
-                container.innerHTML = filteredExams.map(item => 
-                    '<div class="saved-exam-item ' + (item.subject.toLowerCase() === 'fisica' ? 'subject-fisica' : 'subject-matematica') + '" onclick="selectAndLoadSavedExam(\'' + item.subject + '\', \'' + item.year + '\')">' +
+                const cmpBase = function(x, y) { return String(x).localeCompare(String(y), undefined, { numeric: true }); };
+                const rank = function(m) { return m ? (m.kind === 'normal' ? 0 : 1) * 1000 + (m.n || 0) : 0; };
+                filteredExams.sort(function(a, b) {
+                    const ma = getMeta(a.subject, a.year), mb = getMeta(b.subject, b.year);
+                    const ba = ma ? ma.base : a.year, bb = mb ? mb.base : b.year;
+                    return a.subject.localeCompare(b.subject) || cmpBase(bb, ba) || (rank(ma) - rank(mb));
+                });
+
+                container.innerHTML = filteredExams.map(item => {
+                    const parts = examParts(item.subject, item.year);
+                    const isVer = /^com variações/.test(parts.tag);
+                    const q = '\'' + item.subject + '\', \'' + item.year + '\'';
+                    const cls = 'saved-exam-item ' + (item.subject.toLowerCase() === 'fisica' ? 'subject-fisica' : 'subject-matematica') + (isVer ? ' is-ver' : '');
+                    const editing = renamingKey && renamingKey.subject === item.subject && renamingKey.year === item.year;
+                    if (editing) {
+                        return '<div class="' + cls + '">' +
+                            '<div class="rename-row">' +
+                                '<input id="rename-input" class="rename-input" type="text" maxlength="30" enterkeyhint="done" autocomplete="off" placeholder="Nome (opcional)" value="' + escHtml(parts.nome) + '" onkeydown="renameInputKey(event, ' + q + ')">' +
+                                '<button class="btn-sm btn-load" onclick="confirmRename(' + q + ')" aria-label="Guardar nome">&#10003;</button>' +
+                                '<button class="btn-sm" onclick="cancelRename()" aria-label="Cancelar" style="background: var(--border-color); color: var(--text-main);">&#10005;</button>' +
+                            '</div>' +
+                        '</div>';
+                    }
+                    return '<div class="' + cls + '" onclick="selectAndLoadSavedExam(' + q + ')">' +
                         '<div class="saved-exam-info">' +
-                            '<strong>' + item.subject.toUpperCase() + '</strong> (' + item.year + ')' +
+                            '<strong>' + item.subject.toUpperCase() + '</strong> (' + escHtml(parts.base) + ')' +
+                            (parts.tag ? '<span class="pill-ver">' + escHtml(parts.tag) + '</span>' : '') +
+                            '<button class="btn-pencil" onclick="startRenameExam(' + q + ', event)" aria-label="Dar nome ao exame" title="Dar nome"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></button>' +
+                            (parts.nome ? '<span class="nome-exame"> · ' + escHtml(parts.nome) + '</span>' : '') +
                             '<div style="font-size: 0.75rem; color: #64748b;">' + item.questions.length + ' questões</div>' +
                         '</div>' +
                         '<div class="saved-exam-actions">' +
-                            '<button class="btn-sm btn-load" onclick="selectAndLoadSavedExam(\'' + item.subject + '\', \'' + item.year + '\', event)">Carregar</button>' +
-                            '<button class="btn-sm btn-delete" onclick="deleteSavedExam(\'' + item.subject + '\', \'' + item.year + '\', event)">Apagar</button>' +
+                            '<button class="btn-sm btn-load" onclick="selectAndLoadSavedExam(' + q + ', event)">Carregar</button>' +
+                            '<button class="btn-sm btn-delete" onclick="deleteSavedExam(' + q + ', event)">Apagar</button>' +
                         '</div>' +
-                    '</div>'
-                ).join('');
+                    '</div>';
+                }).join('');
             } catch (e) {
                 container.innerHTML = '<p style="font-size: 0.85rem; color: var(--danger);">Erro ao carregar lista.</p>';
             }
@@ -2282,7 +2582,7 @@
                     const badgeColor = item.percentage >= 70 ? 'var(--success)' : (item.percentage >= 50 ? 'var(--warning)' : 'var(--danger)');
                     return '<div class="history-item" onclick="openHistoryItem(' + idx + ')" style="background: var(--bg-color); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); margin-bottom: 8px; font-size: 0.82rem;">' +
                         '<div style="display: flex; justify-content: space-between; font-weight: 600;">' +
-                            '<span>' + item.subject + ' (' + item.year + ')</span>' +
+                            '<span>' + historyTitle(item) + '</span>' +
                             '<span style="color: ' + badgeColor + ';">' + item.score + '/' + item.total + ' (' + item.percentage + '%)</span>' +
                         '</div>' +
                         '<div style="font-size: 0.72rem; color: #64748b; margin-top: 2px;">' + dateStr + (item.tempo ? ' · ' + item.tempo.gasto : '') + (item.respostas ? '' : ' · sem respostas guardadas') + '</div>' +
@@ -2393,28 +2693,25 @@
             return null;
         }
 
-        function mergeExamsDatabase(parsed) {
-            let targetSub = '';
-            let targetYr = '';
+        async function mergeExamsDatabase(parsed) {
+            let first = null, total = 0, replaced = 0, skipped = 0;
+            const one = async function(subject, year, questions) {
+                const r = await registerExam(subject, String(year), questions);
+                total++;
+                if (r.action === 'replaced') replaced++;
+                if (r.action === 'skipped') skipped++;
+                if (!first) first = { subject: r.subject, year: r.year };
+            };
 
             if (parsed.mode === 'full') {
-                Object.keys(parsed.data).forEach(subject => {
-                    if (!examsDatabase[subject]) examsDatabase[subject] = {};
-                    Object.keys(parsed.data[subject]).forEach(year => {
-                        examsDatabase[subject][year] = parsed.data[subject][year];
-                        saveExamToStorage(subject, year, parsed.data[subject][year]);
-                        if (!targetSub) { targetSub = subject; targetYr = year; }
-                    });
-                });
-                return { subject: targetSub, year: targetYr };
-            }
-            if (parsed.mode === 'single') {
-                if (!examsDatabase[parsed.subject]) examsDatabase[parsed.subject] = {};
-                examsDatabase[parsed.subject][parsed.year] = parsed.questions;
-                saveExamToStorage(parsed.subject, parsed.year, parsed.questions);
-                return { subject: parsed.subject, year: parsed.year };
-            }
-            if (parsed.mode === 'array') {
+                const subjects = Object.keys(parsed.data);
+                for (const subject of subjects) {
+                    const years = Object.keys(parsed.data[subject]);
+                    for (const year of years) await one(subject, year, parsed.data[subject][year]);
+                }
+            } else if (parsed.mode === 'single') {
+                await one(parsed.subject, parsed.year, parsed.questions);
+            } else if (parsed.mode === 'array') {
                 const subject = document.getElementById('subject').value || 'matematica';
                 const baseYear = 'importado_' + Date.now().toString().slice(-4);
                 let year = baseYear;
@@ -2422,12 +2719,12 @@
                 while (examsDatabase[subject] && examsDatabase[subject][year]) {
                     year = baseYear + '_' + (++seq);
                 }
-                if (!examsDatabase[subject]) examsDatabase[subject] = {};
-                examsDatabase[subject][year] = parsed.questions;
-                saveExamToStorage(subject, year, parsed.questions);
-                return { subject: subject, year: year };
+                await one(subject, year, parsed.questions);
+            } else {
+                return null;
             }
-            return null;
+            if (!first) return null;
+            return Object.assign(first, { total: total, replaced: replaced, skipped: skipped, cancelled: total > 0 && skipped === total });
         }
 
         function handleImportedFile(file) {
@@ -2437,14 +2734,15 @@
                 return;
             }
             const reader = new FileReader();
-            reader.onload = function(e) {
+            reader.onload = async function(e) {
                 try {
                     const raw = JSON.parse(e.target.result);
                     const parsed = normalizeImportedExam(raw);
                     if (!parsed) throw new Error('Formato não reconhecido');
                     
-                    const res = mergeExamsDatabase(parsed);
+                    const res = await mergeExamsDatabase(parsed);
                     if (!res) throw new Error('Falha ao importar');
+                    if (res.cancelled) { setDropzoneStatus('Importação cancelada.', ''); return; }
 
                     updateSubjects();
                     document.getElementById('subject').value = res.subject;
@@ -2536,11 +2834,10 @@
                     const text = await readFileAsText(file);
                     const parsed = normalizeImportedExam(JSON.parse(text));
                     if (!isValidParsedExam(parsed)) throw new Error('formato não reconhecido');
-                    const info = describeParsedExam(parsed);
-                    const res = mergeExamsDatabase(parsed);
+                    const res = await mergeExamsDatabase(parsed);
                     if (!res) throw new Error('falha ao importar');
-                    imported += info.total;
-                    replaced += info.replaced;
+                    imported += res.total - res.skipped;
+                    replaced += res.replaced;
                 } catch (err) {
                     const reason = (err instanceof SyntaxError) ? 'JSON inválido' : err.message;
                     errors.push(file.name + ' (' + reason + ')');
@@ -2563,7 +2860,7 @@
             showAlert(imported + (imported === 1 ? ' exame importado.' : ' exames importados.'));
         }
 
-        function importPastedJson() {
+        async function importPastedJson() {
             const textarea = document.getElementById('jsonPasteInput');
             const pasteStatus = document.getElementById('pasteStatus');
             const text = textarea.value.trim();
@@ -2579,8 +2876,9 @@
                 const parsed = normalizeImportedExam(raw);
                 if (!parsed) throw new Error('Formato não reconhecido');
 
-                const res = mergeExamsDatabase(parsed);
+                const res = await mergeExamsDatabase(parsed);
                 if (!res) throw new Error('Falha ao importar dados');
+                if (res.cancelled) { pasteStatus.textContent = 'Importação cancelada.'; pasteStatus.className = 'dropzone-status'; return; }
 
                 updateSubjects();
                 document.getElementById('subject').value = res.subject;
@@ -2656,16 +2954,23 @@
         function updateYears() {
             const subject = document.getElementById('subject').value;
             const yearSelect = document.getElementById('year');
+            const previous = yearSelect.value;
             yearSelect.innerHTML = '';
-            
+
             if (subject && examsDatabase[subject]) {
-                const availableYears = Object.keys(examsDatabase[subject]);
-                availableYears.forEach(year => {
+                const rank = function(m) { return m ? (m.kind === 'normal' ? 0 : 1) * 1000 + (m.n || 0) : 0; };
+                const keys = Object.keys(examsDatabase[subject]).sort(function(a, b) {
+                    const ma = getMeta(subject, a), mb = getMeta(subject, b);
+                    const ba = ma ? ma.base : splitKey(a).base, bb = mb ? mb.base : splitKey(b).base;
+                    return String(ba).localeCompare(String(bb), undefined, { numeric: true }) || (rank(ma) - rank(mb));
+                });
+                keys.forEach(year => {
                     const opt = document.createElement('option');
                     opt.value = year;
-                    opt.textContent = year;
+                    opt.textContent = examDisplay(subject, year, true);
                     yearSelect.appendChild(opt);
                 });
+                if (previous && examsDatabase[subject][previous]) yearSelect.value = previous;
             }
         }
 
@@ -3089,7 +3394,7 @@
 
             lastReportData = {
                 disciplina: currentSubject,
-                ano: currentYear,
+                ano: examDisplay(currentSubject, currentYear, true),
                 data_realizacao: (reviewMode && reviewItem && reviewItem.date) ? reviewItem.date : new Date().toISOString(),
                 pontuacao: { acertos: score, total: total, percentagem: percentage },
                 tempo: examFinalTime,
