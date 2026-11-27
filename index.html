@@ -792,16 +792,39 @@
         #custom-alert {
             display: none;
             position: fixed;
-            top: 20px;
-            right: 20px;
+            bottom: 84px;
+            left: 50%;
+            transform: translateX(-50%);
+            max-width: 90vw;
+            text-align: center;
             background: #1e293b;
             color: white;
-            padding: 15px 25px;
-            border-radius: 6px;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-            z-index: 1000;
-            animation: slideIn 0.3s ease-out;
+            padding: 12px 22px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+            z-index: 10001;
+            animation: toastUp 0.25s ease-out;
         }
+        @keyframes toastUp { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+        #undo-toast {
+            display: none;
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            max-width: 92vw;
+            align-items: center;
+            gap: 14px;
+            background: #1e293b;
+            color: #fff;
+            padding: 10px 14px 10px 18px;
+            border-radius: 8px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+            z-index: 10002;
+            animation: toastUp 0.25s ease-out;
+        }
+        #undo-toast button { background: #38bdf8; color: #0f172a; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 700; cursor: pointer; }
 
         @keyframes slideIn {
             from { transform: translateX(100%); opacity: 0; }
@@ -840,10 +863,17 @@
         .btn-pencil:hover { color: #475569; }
         .rename-row { display: flex; gap: 6px; align-items: center; width: 100%; }
         .rename-input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 0.9rem; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-color); color: var(--text-main); }
+
+        .option-label, .bubble { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+        .option-label.holding, .bubble.holding { animation: holdRemove 2s linear forwards; }
+        @keyframes holdRemove { from { box-shadow: inset 0 0 0 0 rgba(239,68,68,0); } to { box-shadow: inset 0 0 0 4px rgba(239,68,68,0.95); } }
+        .hist-check { width: 18px; height: 18px; margin-right: 10px; flex-shrink: 0; pointer-events: none; }
+        .hist-tool-btn { padding: 6px 10px; font-size: 0.8rem; }
     </style>
 </head>
 <body>
     <div id="custom-alert"></div>
+    <div id="undo-toast"><span id="undo-text"></span><button id="undo-btn" onclick="runUndo()">Desfazer</button></div>
 
     <div id="pwa-update-banner">
         <span>🚀 <strong>Nova versão disponível!</strong></span>
@@ -997,6 +1027,7 @@
 
         <div class="drawer-section">
             <h4>Histórico de Desempenho</h4>
+            <div id="history-toolbar" style="display: none; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;"></div>
             <div id="history-container">
                 <p style="font-size: 0.85rem; color: #64748b;">Nenhum histórico registado.</p>
             </div>
@@ -1269,6 +1300,17 @@
             updateTimerUI();
         }
 
+        function snapshotExamKeys(subject, year) {
+            const k = subject + '_' + year;
+            return { progresso: localStorage.getItem('progresso_' + k), tempo: localStorage.getItem(TEMPO_PREFIX + k), ultima: localStorage.getItem(ULTIMA_PREFIX + k) };
+        }
+        function restoreExamKeys(subject, year, snap) {
+            const k = subject + '_' + year;
+            if (snap.progresso !== null) safeLocalStorageSet('progresso_' + k, snap.progresso);
+            if (snap.tempo !== null) safeLocalStorageSet(TEMPO_PREFIX + k, snap.tempo);
+            if (snap.ultima !== null) safeLocalStorageSet(ULTIMA_PREFIX + k, snap.ultima);
+        }
+
         function discardExamProgress(subject, year) {
             if (T.key === subject + '_' + year) timerDetach();
             localStorage.removeItem('progresso_' + subject + '_' + year);
@@ -1392,7 +1434,7 @@
                 showCustomModal(
                     'Tempo esgotado!',
                     'O tempo previsto terminou. O relógio está parado em 00:00. Ao carregares em OK, ele continua a contar em negativo.',
-                    function() { timerResume(); },
+                    function() { stopAlarmLoop(); timerResume(); },
                     null,
                     'OK'
                 );
@@ -1502,7 +1544,9 @@
             } catch (e) { alarmLoading = false; }
         }
 
-        function playAlarmSound() {
+        let alarmLoopTimer = null, alarmSrc = null, alarmLoopEnd = 0;
+
+        function playAlarmOnce() {
             try {
                 const c = getAlarmCtx();
                 if (c && alarmBuffer) {
@@ -1511,17 +1555,40 @@
                     src.buffer = alarmBuffer;
                     src.connect(c.destination);
                     src.start();
-                    return;
+                    alarmSrc = src;
+                    return alarmBuffer.duration * 1000;
                 }
             } catch (e) {}
             playBeepFallback();
+            return 1100;
         }
+
+        // Toca em ciclo (som + 2 s de pausa) até carregarem em OK, com limite de 2 minutos
+        function startAlarmLoop() {
+            stopAlarmLoop();
+            alarmLoopEnd = Date.now() + 120000;
+            const cycle = function() {
+                if (Date.now() >= alarmLoopEnd) { stopAlarmLoop(); return; }
+                const dur = playAlarmOnce();
+                alarmLoopTimer = setTimeout(cycle, dur + 2000);
+            };
+            cycle();
+        }
+
+        function stopAlarmLoop() {
+            clearTimeout(alarmLoopTimer);
+            alarmLoopTimer = null;
+            try { if (alarmSrc) alarmSrc.stop(); } catch (e) {}
+            alarmSrc = null;
+        }
+
+        function playAlarmSound() { startAlarmLoop(); }
 
         function playBeepFallback() {
             try {
-                const AudioContext = window.AudioContext || window.webkitAudioContext;
-                if (!AudioContext) return;
-                const ctx = new AudioContext();
+                const ctx = getAlarmCtx();
+                if (!ctx) return;
+                if (ctx.state === 'suspended') ctx.resume();
                 let time = ctx.currentTime;
                 for (let i = 0; i < 3; i++) {
                     const osc = ctx.createOscillator();
@@ -1585,6 +1652,72 @@
                 }
             }
         }, { passive: true });
+
+        // ===== Toque longo (2 s) numa alternativa marcada: remove a resposta =====
+        const LP = { timer: null, el: null, x: 0, y: 0, fired: false };
+
+        function cancelLongPress() {
+            clearTimeout(LP.timer);
+            LP.timer = null;
+            if (LP.el) LP.el.classList.remove('holding');
+            LP.el = null;
+        }
+
+        function clearAnswer(qIndex) {
+            const prev = userAnswers[qIndex];
+            if (prev === undefined) return;
+            delete userAnswers[qIndex];
+            safeLocalStorageSet('progresso_' + currentSubject + '_' + currentYear, JSON.stringify(userAnswers));
+            document.querySelectorAll('input[name="question_' + qIndex + '"]').forEach(function(r) { r.checked = false; });
+            currentExamData[qIndex].options.forEach(function(_, i) {
+                const lbl = document.getElementById('label-' + qIndex + '-' + i);
+                if (lbl) { lbl.style.background = 'var(--bg-color)'; lbl.style.borderColor = 'var(--border-color)'; }
+                const bubble = document.getElementById('bubble-' + qIndex + '-' + i);
+                if (bubble) bubble.classList.remove('selected');
+            });
+            if (navigator.vibrate) navigator.vibrate(40);
+            showUndo('Resposta removida (questão ' + currentExamData[qIndex].id + ').', function() { handleOptionSelect(qIndex, prev); });
+        }
+
+        function initLongPress() {
+            document.addEventListener('pointerdown', function(e) {
+                cancelLongPress();
+                LP.fired = false;
+                if (reviewMode || !currentExamData || e.button > 0) return;
+                const el = e.target.closest && e.target.closest('.option-label, .bubble');
+                if (!el) return;
+                const m = String(el.id).match(/^(?:label|bubble)-(\d+)-(\d+)$/);
+                if (!m) return;
+                const q = parseInt(m[1], 10), o = parseInt(m[2], 10);
+                if (userAnswers[q] !== o) return;      // só a alternativa que está marcada
+                LP.el = el; LP.x = e.clientX; LP.y = e.clientY;
+                el.classList.add('holding');
+                LP.timer = setTimeout(function() {
+                    LP.fired = true;
+                    el.classList.remove('holding');
+                    LP.el = null;
+                    clearAnswer(q);
+                }, 2000);
+            });
+            document.addEventListener('pointermove', function(e) {
+                if (LP.timer && Math.hypot(e.clientX - LP.x, e.clientY - LP.y) > 6) cancelLongPress();
+            });
+            const end = function() {
+                const fired = LP.fired;
+                cancelLongPress();
+                if (fired) {
+                    const swallow = function(ev) { ev.stopPropagation(); ev.preventDefault(); };
+                    window.addEventListener('click', swallow, true);
+                    setTimeout(function() { window.removeEventListener('click', swallow, true); LP.fired = false; }, 150);
+                }
+            };
+            window.addEventListener('pointerup', end);
+            window.addEventListener('pointercancel', end);
+            document.addEventListener('contextmenu', function(e) {
+                if (e.target.closest && e.target.closest('.option-label, .bubble')) e.preventDefault();
+            });
+            window.addEventListener('scroll', cancelLongPress, { passive: true });
+        }
 
         function closeMenuIfOpen() {
             if (document.getElementById('hamburgerDrawer').classList.contains('open')) toggleMenu();
@@ -1730,6 +1863,7 @@
         function deleteAllSavedExams() {
             try {
                 const stored = localStorage.getItem('exames_guardados');
+                const storedMeta = localStorage.getItem('exames_meta');
                 const savedExams = stored ? JSON.parse(stored) : [];
                 savedExams.forEach(function(e) {
                     if (examsDatabase[e.subject] && examsDatabase[e.subject][e.year]) {
@@ -1741,7 +1875,14 @@
                 metaCache = {};
                 updateSubjects();
                 renderSavedExamsList();
-                showAlert("Todos os exames guardados foram eliminados.");
+                showUndo('Todos os exames guardados foram eliminados.', function() {
+                    if (stored) localStorage.setItem('exames_guardados', stored);
+                    if (storedMeta) localStorage.setItem('exames_meta', storedMeta);
+                    metaCache = null;
+                    loadSavedExamsFromStorage();
+                    updateSubjects();
+                    renderSavedExamsList();
+                });
             } catch (e) {
                 console.error("Erro ao eliminar exames:", e);
             }
@@ -2430,6 +2571,8 @@
                 let stored = localStorage.getItem('exames_guardados');
                 if (!stored) return;
                 let savedExams = JSON.parse(stored);
+                const removedRec = savedExams.find(e => e.subject === subject && e.year === year);
+                const removedMeta = getMeta(subject, year);
                 savedExams = savedExams.filter(e => !(e.subject === subject && e.year === year));
                 safeLocalStorageSet('exames_guardados', JSON.stringify(savedExams));
                 deleteMeta(subject, year);
@@ -2439,7 +2582,14 @@
                 }
                 updateSubjects();
                 renderSavedExamsList();
-                showAlert("Exame removido com sucesso.");
+                if (removedRec) {
+                    showUndo('Exame apagado.', function() {
+                        saveExamRecord(subject, year, removedRec.questions, removedMeta || { base: splitKey(year).base, kind: hasVariations(removedRec.questions) ? 'variacoes' : 'normal', n: 1, sig: examSignature(removedRec.questions), count: removedRec.questions.length });
+                        updateSubjects();
+                    });
+                } else {
+                    showAlert("Exame removido com sucesso.");
+                }
             } catch (e) {
                 console.error("Erro ao apagar exame:", e);
             }
@@ -2565,27 +2715,33 @@
                 if (!stored) {
                     container.innerHTML = '<p style="font-size: 0.85rem; color: #64748b;">Nenhum histórico registado.</p>';
                     if (clearBtn) clearBtn.style.display = 'none';
+                    renderHistoryToolbar(false);
                     return;
                 }
                 const history = JSON.parse(stored);
                 if (history.length === 0) {
                     container.innerHTML = '<p style="font-size: 0.85rem; color: #64748b;">Nenhum histórico registado.</p>';
                     if (clearBtn) clearBtn.style.display = 'none';
+                    renderHistoryToolbar(false);
                     return;
                 }
 
                 if (clearBtn) clearBtn.style.display = 'block';
+                renderHistoryToolbar(true);
 
                 container.innerHTML = history.map((item, idx) => {
                     const dateObj = new Date(item.date);
                     const dateStr = !isNaN(dateObj.getTime()) ? dateObj.toLocaleString('pt-PT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'Data inválida';
                     const badgeColor = item.percentage >= 70 ? 'var(--success)' : (item.percentage >= 50 ? 'var(--warning)' : 'var(--danger)');
-                    return '<div class="history-item" onclick="openHistoryItem(' + idx + ')" style="background: var(--bg-color); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); margin-bottom: 8px; font-size: 0.82rem;">' +
+                    return '<div class="history-item" onclick="historyItemClick(' + idx + ')" style="display: flex; align-items: center; background: var(--bg-color); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); margin-bottom: 8px; font-size: 0.82rem;">' +
+                        (histSelectMode ? '<input type="checkbox" class="hist-check" ' + (histSelected.has(idx) ? 'checked' : '') + '>' : '') +
+                        '<div style="flex: 1; min-width: 0;">' +
                         '<div style="display: flex; justify-content: space-between; font-weight: 600;">' +
                             '<span>' + historyTitle(item) + '</span>' +
                             '<span style="color: ' + badgeColor + ';">' + item.score + '/' + item.total + ' (' + item.percentage + '%)</span>' +
                         '</div>' +
                         '<div style="font-size: 0.72rem; color: #64748b; margin-top: 2px;">' + dateStr + (item.tempo ? ' · ' + item.tempo.gasto : '') + (item.respostas ? '' : ' · sem respostas guardadas') + '</div>' +
+                        '</div>' +
                     '</div>';
                 }).join('');
             } catch (e) {
@@ -2655,13 +2811,71 @@
             if (reviewItem && reviewSub) historyRestore(reviewItem, reviewSub);
         }
 
+        let histSelectMode = false;
+        let histSelected = new Set();
+
         function clearHistory() {
             try {
+                const snap = localStorage.getItem('historico_desempenho');
                 localStorage.removeItem('historico_desempenho');
+                histSelectMode = false; histSelected = new Set();
                 renderPerformanceHistory();
-                showAlert("Histórico limpo com sucesso.");
+                if (snap) {
+                    showUndo('Histórico limpo.', function() {
+                        localStorage.setItem('historico_desempenho', snap);
+                        renderPerformanceHistory();
+                    });
+                } else {
+                    showAlert("Histórico limpo com sucesso.");
+                }
             } catch (e) {
                 console.error("Erro ao limpar histórico:", e);
+            }
+        }
+
+        function historyItemClick(idx) {
+            if (!histSelectMode) { openHistoryItem(idx); return; }
+            if (histSelected.has(idx)) histSelected.delete(idx); else histSelected.add(idx);
+            renderPerformanceHistory();
+        }
+
+        function enterHistorySelect() { histSelectMode = true; histSelected = new Set(); renderPerformanceHistory(); }
+        function exitHistorySelect() { histSelectMode = false; histSelected = new Set(); renderPerformanceHistory(); }
+
+        function toggleSelectAllHistory() {
+            const n = getHistoryList().length;
+            if (histSelected.size === n) histSelected = new Set();
+            else histSelected = new Set(Array.from({ length: n }, function(_, i) { return i; }));
+            renderPerformanceHistory();
+        }
+
+        function deleteSelectedHistory() {
+            if (histSelected.size === 0) { showAlert('Seleciona pelo menos um resultado.'); return; }
+            const snap = localStorage.getItem('historico_desempenho');
+            const list = getHistoryList().filter(function(_, i) { return !histSelected.has(i); });
+            const count = histSelected.size;
+            safeLocalStorageSet('historico_desempenho', JSON.stringify(list));
+            histSelectMode = false; histSelected = new Set();
+            renderPerformanceHistory();
+            showUndo(count + (count === 1 ? ' resultado apagado.' : ' resultados apagados.'), function() {
+                localStorage.setItem('historico_desempenho', snap);
+                renderPerformanceHistory();
+            });
+        }
+
+        function renderHistoryToolbar(hasItems) {
+            const bar = document.getElementById('history-toolbar');
+            if (!bar) return;
+            if (!hasItems) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+            bar.style.display = 'flex';
+            if (!histSelectMode) {
+                bar.innerHTML = '<button class="btn-sm hist-tool-btn" onclick="enterHistorySelect()" style="background: var(--bg-color); border: 1px solid var(--border-color); color: var(--text-main);">Selecionar</button>';
+            } else {
+                const n = histSelected.size;
+                bar.innerHTML =
+                    '<button class="btn-sm hist-tool-btn" onclick="toggleSelectAllHistory()" style="background: var(--bg-color); border: 1px solid var(--border-color); color: var(--text-main);">Selecionar todos</button>' +
+                    '<button class="btn-sm btn-delete hist-tool-btn" onclick="deleteSelectedHistory()">Apagar (' + n + ')</button>' +
+                    '<button class="btn-sm hist-tool-btn" onclick="exitHistorySelect()" style="background: var(--border-color); color: var(--text-main);">Cancelar</button>';
             }
         }
 
@@ -2994,9 +3208,17 @@
                         executeLoadExam(subject, year, JSON.parse(savedProgress));
                     },
                     () => {
+                        if (T.key === subject + '_' + year) timerPersist();
+                        const snap = snapshotExamKeys(subject, year);
                         discardExamProgress(subject, year);
                         executeLoadExam(subject, year, {});
-                    }
+                        showUndo('Progresso apagado.', function() {
+                            restoreExamKeys(subject, year, snap);
+                            executeLoadExam(subject, year, JSON.parse(snap.progresso || '{}'));
+                        });
+                    },
+                    "Continuar",
+                    "Começar de novo"
                 );
             } else {
                 executeLoadExam(subject, year, {});
@@ -3560,13 +3782,35 @@
             URL.revokeObjectURL(url);
         }
 
+        let alertTimer = null;
         function showAlert(message) {
             const alertBox = document.getElementById('custom-alert');
             alertBox.textContent = message;
             alertBox.style.display = 'block';
-            setTimeout(() => {
+            clearTimeout(alertTimer);
+            alertTimer = setTimeout(() => {
                 alertBox.style.display = 'none';
             }, 3500);
+        }
+
+        // ===== Desfazer (15 s) =====
+        let undoFn = null, undoTimer = null;
+        function showUndo(message, fn) {
+            undoFn = fn;
+            document.getElementById('undo-text').textContent = message;
+            document.getElementById('undo-toast').style.display = 'flex';
+            clearTimeout(undoTimer);
+            undoTimer = setTimeout(hideUndo, 15000);
+        }
+        function hideUndo() {
+            document.getElementById('undo-toast').style.display = 'none';
+            undoFn = null;
+            clearTimeout(undoTimer);
+        }
+        function runUndo() {
+            const fn = undoFn;
+            hideUndo();
+            if (fn) { try { fn(); } catch (e) { console.error('Erro ao desfazer:', e); } }
         }
 
         // ===== Instalação da PWA (botão "Instalar app") =====
@@ -3650,6 +3894,7 @@
             initProgressUI();
             initTimer();
             initPointerFeatures();
+            initLongPress();
             updateSubjects();
             initDropzone();
             updatePreferenceUI();
